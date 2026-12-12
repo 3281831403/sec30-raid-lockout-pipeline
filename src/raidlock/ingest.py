@@ -4,12 +4,12 @@ One line carries 6 facts between the documented separators::
 
     20260615;R03;B05;M0118;7;2
 
-The numeric columns are plain decimals; a negative amount keeps its sign and the
-day column is at most 8 digits.  One column is printed the way the caller spelled
-it and is folded to upper on the way in.
+The numeric columns are plain decimals and the day column is at most 8 digits
+inside the documented year window.  The member column is printed the way the
+caller spelled it and is folded to upper on the way in.
 
-A tap forwards a clipped line now and then when the buffer wraps, so a line is
-taken whole or refused under the code of the first rule it broke.
+A line is taken whole or refused under the code of the first rule it broke, so
+the refusal counts always add up to the refused line count, one cell per line.
 """
 
 from __future__ import annotations
@@ -18,20 +18,28 @@ import re
 
 from . import Budget
 
-_RAID = re.compile('^R\\d{2}$')
-_BOSS = re.compile('^B\\d{2}$')
-_MEMBER = re.compile('^M\\d{4}$', re.I)
+_DAY_MIN = 20260101
+_DAY_MAX = 20261231
+
+_RAID = re.compile(r'^R\d{2}$')
+_BOSS = re.compile(r'^B\d{2}$')
+_MEMBER = re.compile(r'^M\d{4}$', re.I)
 
 
 def score_of(row):
     """Standing of one record; it is the number its raid bucket is ranked
-    by, and every question names a floor on it.
+    by, and every question names a floor on the expiry column.
     """
-    return 9 * row['span'] + 3 * row['tier']
+    return 9 * row['span'] + 3 * row['tier'] + (int(row['boss'][1:]) % 5)
 
 
 def parse(lines, budget=None):
-    """Split raw lines into records; returns ``(records, reasons)``."""
+    """Split raw lines into records; returns ``(records, reasons)``.
+
+    Refused lines never produce a record and never touch an index.  Each
+    refusal adds exactly one cell to ``reasons`` under its first broken rule,
+    so ``sum(reasons.values())`` equals the number of refused lines.
+    """
     budget = budget if budget is not None else Budget()
     records = []
     reasons = {}
@@ -41,15 +49,21 @@ def parse(lines, budget=None):
 
     for line in lines:
         budget.spend(1)
+        if not isinstance(line, str):
+            refuse("bad_fields")
+            continue
         parts = line.strip().split(";")
         if len(parts) != 6:
             refuse("bad_fields")
             continue
         day, raid, boss, member, span, tier = parts
-        if not day.isdigit() or len(day) > 8:
+        if not (day.isdigit() and len(day) <= 8):
             refuse("bad_day")
             continue
         day = int(day)
+        if not _DAY_MIN <= day <= _DAY_MAX:
+            refuse("bad_day")
+            continue
         if not _RAID.match(raid):
             refuse("bad_raid")
             continue
@@ -73,7 +87,16 @@ def parse(lines, budget=None):
         if not 1 <= tier <= 4:
             refuse("bad_tier")
             continue
-        row = {"id": len(records), 'day': day, 'raid': raid, 'boss': boss, 'member': member, 'span': span, 'tier': tier}
+        member = member.upper()
+        row = {
+            "id": len(records),
+            "day": day,
+            "raid": raid,
+            "boss": boss,
+            "member": member,
+            "span": span,
+            "tier": tier,
+        }
         row['expiry'] = row['day'] + row['span']
         row['hold'] = score_of(row)
         budget.spend(2)
